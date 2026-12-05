@@ -1,6 +1,13 @@
 package dev.fisilti.keyboard
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -27,22 +34,36 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.toPath
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -50,6 +71,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.graphics.shapes.Morph
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -134,35 +156,50 @@ private fun MainPanel(ime: FisiltiIme) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MicButton(ime: FisiltiIme) {
     val phase = ime.state.phase
     val recording = phase == Phase.Recording
     val colors = MaterialTheme.colorScheme
-    val scale by animateFloatAsState(
-        if (recording) 1f + ime.state.level * 0.45f else 1f,
-        spring(stiffness = Spring.StiffnessMediumLow),
-    )
-    Box(Modifier.size(140.dp), contentAlignment = Alignment.Center) {
-        if (recording) {
-            Box(
-                Modifier
-                    .size(96.dp)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                    .background(colors.primary.copy(alpha = 0.25f), CircleShape)
-            )
+    val buttonMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie9Sided) }
+    val haloMorph = remember { Morph(MaterialShapes.Circle, MaterialShapes.Cookie12Sided) }
+    val path = remember { Path() }
+    var pressed by remember { mutableStateOf(false) }
+    var rotation by remember { mutableFloatStateOf(0f) }
+    val shape by animateFloatAsState(if (recording) 1f else 0f, spring(0.5f, Spring.StiffnessLow))
+    val level by animateFloatAsState(if (recording) ime.state.level else 0f, spring(0.6f, Spring.StiffnessMediumLow))
+    val echo by animateFloatAsState(if (recording) ime.state.level else 0f, spring(0.8f, Spring.StiffnessVeryLow))
+    val press by animateFloatAsState(if (pressed) 0.88f else 1f, spring(0.4f, Spring.StiffnessMedium))
+    val color by animateColorAsState(if (recording) colors.primary else colors.primaryContainer, spring(stiffness = Spring.StiffnessMediumLow))
+    val haloColor = colors.primary
+    LaunchedEffect(recording) {
+        if (!recording) return@LaunchedEffect
+        var last = withFrameMillis { it }
+        while (true) withFrameMillis {
+            rotation = (rotation + (it - last) * (0.03f + level * 0.15f)) % 360f
+            last = it
         }
+    }
+    Box(Modifier.size(140.dp), contentAlignment = Alignment.Center) {
         Box(
             Modifier
                 .size(96.dp)
-                .clip(CircleShape)
-                .background(if (recording) colors.primary else colors.primaryContainer)
+                .graphicsLayer {
+                    scaleX = press
+                    scaleY = press
+                }
+                .drawBehind {
+                    if (shape > 0.01f) {
+                        drawMorph(haloMorph, path, shape, -rotation * 0.6f, 1f + echo * 0.7f, haloColor.copy(alpha = 0.14f * shape))
+                        drawMorph(haloMorph, path, shape, rotation * 0.8f, 1f + level * 0.4f, haloColor.copy(alpha = 0.24f * shape))
+                    }
+                    drawMorph(buttonMorph, path, shape, rotation, 1f, color)
+                }
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        pressed = true
                         val wasRecording = ime.state.phase == Phase.Recording
                         ime.startRecording()
                         var up: PointerInputChange
@@ -170,23 +207,42 @@ private fun MicButton(ime: FisiltiIme) {
                             val event = awaitPointerEvent()
                             up = event.changes.first()
                         } while (event.changes.any { it.pressed })
+                        pressed = false
                         if (wasRecording || up.uptimeMillis - down.uptimeMillis >= HOLD_MS) ime.stopAndSend()
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            if (phase == Phase.Sending) {
-                CircularProgressIndicator(color = colors.onPrimaryContainer)
-            } else {
-                Icon(
-                    painterResource(if (recording) R.drawable.ic_stop else R.drawable.ic_mic),
-                    contentDescription = if (recording) "Stop and send" else "Record",
-                    tint = if (recording) colors.onPrimary else colors.onPrimaryContainer,
-                    modifier = Modifier.size(40.dp),
-                )
+            AnimatedContent(
+                phase,
+                transitionSpec = {
+                    (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + scaleIn(spring(0.5f, Spring.StiffnessMediumLow), 0.6f))
+                        .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)) + scaleOut(targetScale = 0.6f))
+                },
+            ) { p ->
+                when (p) {
+                    Phase.Sending -> LoadingIndicator(color = colors.onPrimaryContainer)
+                    else -> Icon(
+                        painterResource(if (p == Phase.Recording) R.drawable.ic_stop else R.drawable.ic_mic),
+                        contentDescription = if (p == Phase.Recording) "Stop and send" else "Record",
+                        tint = if (p == Phase.Recording) colors.onPrimary else colors.onPrimaryContainer,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun DrawScope.drawMorph(morph: Morph, path: Path, progress: Float, rotation: Float, scale: Float, color: Color) {
+    path.rewind()
+    morph.toPath(progress, path)
+    withTransform({
+        rotate(rotation)
+        scale(scale)
+        scale(size.width, size.height, Offset.Zero)
+    }) { drawPath(path, color) }
 }
 
 @Composable
